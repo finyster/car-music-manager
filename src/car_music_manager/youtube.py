@@ -6,8 +6,11 @@ import csv
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from .dedupe import canonical_source_key
 from .errors import CarMusicError
+from .ytdlp_metadata import extract_metadata, extract_with_authentication
 
 
 @dataclass(frozen=True)
@@ -21,29 +24,50 @@ class SourceEntry:
     selected: bool = False
 
 
+def _entry_source(entry: dict[str, object]) -> str:
+    source = entry.get("webpage_url") or entry.get("original_url") or entry.get("url")
+    candidate = str(source or "").strip()
+    if candidate and not urlsplit(candidate).scheme and "/" not in candidate:
+        return f"https://www.youtube.com/watch?v={candidate}"
+    if candidate:
+        return candidate
+    video_id = str(entry.get("id") or "").strip()
+    return f"https://www.youtube.com/watch?v={video_id}" if video_id else ""
+
+
 def list_youtube(url: str) -> list[SourceEntry]:
     """List a video, playlist, or channel URL without downloading it.
 
     Users are responsible for having permission to download selected sources.
     """
-    try:
-        import yt_dlp
-    except ImportError as error:  # pragma: no cover - packaging protects this
-        raise CarMusicError("yt-dlp is not installed") from error
     options = {"quiet": True, "extract_flat": True, "skip_download": True, "noplaylist": False}
-    with yt_dlp.YoutubeDL(options) as downloader:
-        metadata = downloader.extract_info(url, download=False)
+    metadata = extract_metadata(url, options)
     entries = metadata.get("entries") or [metadata]
-    return [
-        SourceEntry(
-            source=str(entry.get("webpage_url") or entry.get("url") or ""),
-            title=str(entry.get("title") or "untitled"),
-            duration_seconds=entry.get("duration"),
-            uploader=entry.get("uploader") or entry.get("channel"),
+
+    results: list[SourceEntry] = []
+    seen: set[str] = set()
+    for raw_entry in entries:
+        if not raw_entry:
+            continue
+        entry = dict(raw_entry)
+        source = _entry_source(entry)
+        identity = canonical_source_key(source)
+        if identity and identity in seen:
+            continue
+        if identity:
+            seen.add(identity)
+        duration = entry.get("duration")
+        results.append(
+            SourceEntry(
+                source=source,
+                title=str(entry.get("title") or "untitled"),
+                duration_seconds=(
+                    int(duration) if isinstance(duration, (int, float)) else None
+                ),
+                uploader=str(entry.get("uploader") or entry.get("channel") or "") or None,
+            )
         )
-        for entry in entries
-        if entry
-    ]
+    return results
 
 
 def export_selection(entries: Iterable[SourceEntry], destination: Path) -> None:
@@ -60,10 +84,6 @@ def export_selection(entries: Iterable[SourceEntry], destination: Path) -> None:
 
 def download_authorized(url: str, destination: Path) -> Path:
     """Download one authorized source to a controlled temporary directory."""
-    try:
-        import yt_dlp
-    except ImportError as error:  # pragma: no cover
-        raise CarMusicError("yt-dlp is not installed") from error
     destination.mkdir(parents=True, exist_ok=True)
     options = {
         "format": "bestaudio/best",
@@ -72,9 +92,9 @@ def download_authorized(url: str, destination: Path) -> Path:
         "quiet": True,
         "restrictfilenames": False,
     }
-    with yt_dlp.YoutubeDL(options) as downloader:
-        metadata = downloader.extract_info(url, download=True)
-        filename = Path(downloader.prepare_filename(metadata))
+    metadata, prepared_filename = extract_with_authentication(url, options, download=True)
+    assert prepared_filename is not None
+    filename = Path(prepared_filename)
     if not filename.exists():
         candidates = list(destination.glob(f"*-{metadata['id']}.*"))
         if candidates:
