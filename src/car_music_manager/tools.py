@@ -23,6 +23,7 @@ def run_command(
             encoding="utf-8",
             errors="replace",
             shell=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=timeout,
         )
     except FileNotFoundError as error:
