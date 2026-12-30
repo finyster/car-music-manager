@@ -1,0 +1,62 @@
+name: Windows desktop GUI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/windows-desktop-gui
+      - main
+    paths:
+      - src/car_music_manager/**
+      - tests/**
+      - pyproject.toml
+      - .github/workflows/windows-gui.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install app and packaging tools
+        run: python -m pip install -e ".[dev]" pyinstaller
+      - name: Get FFmpeg essentials
+        shell: pwsh
+        run: |
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
+          Invoke-WebRequest -Uri "$url.sha256" -OutFile ffmpeg.sha256
+          $checksumText = Get-Content ffmpeg.sha256 -Raw
+          if ($checksumText -notmatch "(?i)[0-9a-f]{64}") { throw "Could not read FFmpeg checksum" }
+          $expected = $Matches[0].ToUpperInvariant()
+          $actual = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash
+          if ($expected -ne $actual) { throw "FFmpeg archive SHA-256 mismatch" }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-build -Force
+          $ff = Get-ChildItem ffmpeg-build -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ff) { throw "FFmpeg binary missing" }
+          $ff.Directory.FullName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "FFMPEG_BIN=$($ff.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Test existing core and GUI logic
+        run: python -m pytest -q
+      - name: Package desktop executable
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name CarMusicManager --paths src --collect-all yt_dlp src/car_music_manager/gui.py
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+          New-Item -ItemType Directory -Force dist/CarMusicManager/ffmpeg
+          Copy-Item "$env:FFMPEG_BIN/ffmpeg.exe" dist/CarMusicManager/ffmpeg/
+          Copy-Item "$env:FFMPEG_BIN/ffprobe.exe" dist/CarMusicManager/ffmpeg/
+          Get-ChildItem ffmpeg-build -Recurse -File | Where-Object { $_.Name -match '^(LICENSE|COPYING|README)' } | ForEach-Object { Copy-Item $_.FullName dist/CarMusicManager/ffmpeg/ -Force }
+          Copy-Item README-GUI.md dist/CarMusicManager/
+          if (-not (Test-Path dist/CarMusicManager/CarMusicManager.exe)) { throw "Executable missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarMusicManager-Windows
+          path: dist/CarMusicManager/
+          if-no-files-found: error
