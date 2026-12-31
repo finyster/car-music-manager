@@ -10,6 +10,8 @@ on:
       - src/car_music_manager/**
       - tests/**
       - pyproject.toml
+      - .gitattributes
+      - data/selection.csv
       - .github/workflows/windows-gui.yml
 
 permissions:
