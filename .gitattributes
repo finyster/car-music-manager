@@ -1,0 +1,3 @@
+# The locked catalog is verified byte-for-byte with SHA-256.
+# Preserve its canonical LF bytes when checking out on Windows.
+data/selection.csv text eol=lf
