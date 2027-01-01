@@ -42,3 +42,14 @@ def test_gui_verifies_without_encoding(tmp_path: Path) -> None:
         result = process_local([source], tmp_path, lambda *_: None, verify_only=True)
     verify.assert_called_once_with(source, "ffmpeg")
     assert result[0].status == "verified"
+
+
+def test_desktop_settings_preserve_paths(tmp_path: Path) -> None:
+    from car_music_manager.gui import read_settings, write_settings
+
+    with patch.dict("os.environ", {"LOCALAPPDATA": str(tmp_path)}):
+        values = {"output": "D:/Music 轉換", "download_folder": "D:/音檔"}
+        write_settings(values)
+        assert read_settings() == values
+        # A new instance can read the same settings without the previous working directory.
+        assert (tmp_path / "CarMusicManager" / "settings.json").is_file()
